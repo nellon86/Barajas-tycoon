@@ -6,7 +6,7 @@ Juego personal de control aéreo y gestión del aeropuerto de Madrid-Barajas par
 ## Cómo se instala
 
 Cada push a `main` compila el APK con GitHub Actions y lo publica en **Releases**
-(`BarajasTycoon-0.2.N.apk`). Desde el móvil: abre la última release, descarga el APK e instálalo.
+(`BarajasTycoon-0.3.N.apk`). Desde el móvil: abre la última release, descarga el APK e instálalo.
 
 Para que cada versión se instale **encima** de la anterior (y no se pierda la carrera guardada), todas
 tienen que ir firmadas con la misma llave. Guárdala como secreto del repositorio:
@@ -52,6 +52,6 @@ cd android && ./gradlew assembleRelease
 - [x] Fase 1 · Control aéreo en Barajas con una pista
 - [x] Fase 2a · Carrera, reputación, obras con pases y segunda pista
 - [x] Fase 3 · Repositorio y APK automático
-- [ ] Contratos de aerolíneas y objetivos
+- [x] Contratos de aerolíneas y objetivos
 - [ ] Zona T1-T2-T3 con pistas 18/36
 - [ ] T4 Satélite, meteorología, noche, emergencias

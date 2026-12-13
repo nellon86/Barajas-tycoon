@@ -53,7 +53,7 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
     <span class="st" title="Monedas"><span id="icoCoin"></span><span id="coins">0</span></span>
     <span class="st" title="Reputación"><span id="icoRep"></span><span id="rep">50</span></span>
     <span id="strikes" title="Incidentes"></span>
-    <button class="hb ap" id="bAirport" aria-label="Mi aeropuerto"><span id="icoAp"></span><em id="obraChip" hidden></em></button>
+    <button class="hb ap" id="bAirport" aria-label="Mi aeropuerto"><span id="icoAp"></span><em id="obraChip" hidden></em><i class="dot" id="apDot" hidden></i></button>
     <span id="lvlbox"><span id="lvl">Nv 1</span><span id="xpt"><b id="xpb"></b></span></span>
   </header>
   <div id="mapwrap">
@@ -125,6 +125,7 @@ i.ok{background:#173a28;color:var(--green)}i.lt{background:#3d300c;color:var(--a
 #overS{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
 #overS div{background:#18212a;border-radius:12px;padding:8px 10px}#overS small{display:block;color:var(--mute);font-size:12px}#overS b{font:800 22px var(--cond)}
 #overR{color:#ffb3b3}
+#errBox{margin-top:12px;color:var(--mute);font:600 13px/1.4 var(--cond)}#errBox summary{cursor:pointer;min-height:32px}#errList{padding-left:16px;max-height:120px;overflow:auto;user-select:text;-webkit-user-select:text}
 #overLog{margin:12px 0 0;padding:0;list-style:none;font:600 13px/1.5 var(--cond);color:#9aa6b2}#overLog .bad{color:#ff9a9a}
 #rotate{display:none}
 @media (orientation:portrait){#rotate{display:grid;z-index:20}}
@@ -142,7 +143,8 @@ i.ok{background:#173a28;color:var(--green)}i.lt{background:#3d300c;color:var(--a
 </div></div>
 <div class="ov" id="pause" hidden><div class="card">
   <h1>Pausa</h1><p>La partida se guarda sola en este dispositivo.</p>
-  <div class="row"><button class="btn pri" id="resume">Continuar</button><button class="btn" id="toMenu">Menú</button></div>
+  <div class="row"><button class="btn pri" id="resume">Continuar</button><button class="btn" id="toMenu">Menú</button><button class="btn" id="exitGame" hidden>Salir del juego</button></div>
+  <details id="errBox" hidden><summary>Registro de errores</summary><ul id="errList"></ul><button class="btn sm" id="errClear">Borrar registro</button></details>
 </div></div>
 <div class="ov" id="over" hidden><div class="card">
   <h1>Incidente grave</h1><p id="overR"></p><div id="overS"></div><ul id="overLog"></ul>
@@ -154,7 +156,15 @@ i.ok{background:#173a28;color:var(--green)}i.lt{background:#3d300c;color:var(--a
 #apHead{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #apHead h1{font-size:28px;margin-right:auto}
 #apStats{display:flex;gap:6px;flex-wrap:wrap}#apStats div{background:#18212a;border-radius:10px;padding:3px 10px;font-family:var(--cond)}#apStats small{display:block;font-size:11px;color:var(--mute)}#apStats b{font-size:18px}
-#apTabs{display:flex;gap:6px}
+#apTabs{display:flex;gap:6px;overflow-x:auto;touch-action:pan-x}#apTabs button{flex:none;position:relative}
+.dot{position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:var(--amber)}
+.hb.ap{position:relative}.hb.ap .dot{top:4px;right:4px}
+.sec{grid-column:1/-1;margin:4px 2px 0;font:800 14px var(--cond);text-transform:uppercase;letter-spacing:.6px;color:#c4ced7}
+.alb{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;font:800 11px var(--cond);margin-right:8px;vertical-align:middle}
+.up header b.al{display:flex;align-items:center}
+.chips{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}.chips span{display:flex;align-items:center;background:#18212a;border-radius:10px;padding:4px 10px 4px 4px;font:700 14px var(--cond)}
+.up .rw{color:var(--green);font:800 18px var(--cond)}
+.gbar{height:8px;border-radius:5px;background:#26313b;overflow:hidden}.gbar i{display:block;height:100%;background:var(--cyan)}
 #apTabs button{min-height:40px;padding:0 16px;border-radius:10px;background:#1c252e;font:700 16px var(--cond)}#apTabs button.on{background:var(--cyan);color:#06222e}
 #apBody{overflow-y:auto;touch-action:pan-y;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;align-content:start;padding-bottom:6px}
 .up{background:#18212a;border-radius:12px;padding:10px 12px;display:grid;gap:6px;border:1.5px solid transparent}
@@ -173,7 +183,7 @@ i.ok{background:#173a28;color:var(--green)}i.lt{background:#3d300c;color:var(--a
 </style>
 <div class="ov" id="airport" hidden><div class="card">
   <div id="apHead"><h1>Mi aeropuerto</h1><div id="apStats"></div><button class="btn pri" id="apClose">Volver a la torre</button></div>
-  <div id="apTabs"><button data-tab="up">Ampliaciones</button><button data-tab="rwy">Pistas</button><button data-tab="st">Estadísticas</button></div>
+  <div id="apTabs"><button data-tab="up">Ampliaciones</button><button data-tab="al">Aerolíneas<i class="dot" id="offDot" hidden></i></button><button data-tab="goal">Objetivos</button><button data-tab="rwy">Pistas</button><button data-tab="st">Estadísticas</button></div>
   <div id="apBody"></div>
 </div></div>
 <div class="ov" id="rotate"><div class="card"><h1>Gira el móvil</h1><p>Torre Barajas se juega en horizontal.</p></div></div>

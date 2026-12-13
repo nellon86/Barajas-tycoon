@@ -69,6 +69,22 @@ export const AIRLINES: Airline[] = [
 
 export const AIRLINE_BY: Record<string, Airline> = Object.fromEntries(AIRLINES.map(a => [a.icao, a]));
 
+// Aerolíneas que operan desde el principio; el resto llega con contrato
+export const BASE_AIRLINES = ['IBE', 'IBS', 'VLG', 'RYR', 'AEA'];
+export interface ContractReq { level: number; rep: number; bonus: [number, number] }
+export const CONTRACT_REQ: Record<string, ContractReq> = {
+  DLH: { level: 2, rep: 45, bonus: [0.15, 0.25] },
+  AFR: { level: 2, rep: 45, bonus: [0.15, 0.25] },
+  ITY: { level: 2, rep: 45, bonus: [0.15, 0.22] },
+  BAW: { level: 2, rep: 50, bonus: [0.15, 0.25] },
+  THY: { level: 3, rep: 50, bonus: [0.2, 0.3] },
+  AAL: { level: 3, rep: 55, bonus: [0.25, 0.35] },
+  QTR: { level: 3, rep: 55, bonus: [0.3, 0.4] },
+  LAN: { level: 4, rep: 55, bonus: [0.25, 0.35] },
+  AVA: { level: 4, rep: 55, bonus: [0.25, 0.35] },
+  UAE: { level: 4, rep: 60, bonus: [0.35, 0.5] },
+};
+
 // ---------------------------------------------------------------------------
 // Trazado del aeropuerto (unidades de mapa, y hacia abajo). Cada pieza puede depender
 // de una ampliación (req): solo existe cuando esa ampliación está construida.

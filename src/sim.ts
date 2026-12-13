@@ -1,6 +1,6 @@
 // Simulación: estado de la carrera, ciclo de vuelo, pistas, obras y órdenes
 import {
-  TYPES, AIRLINES, AIRLINE_BY, RUNWAYS, NODES, EDGES, GATES, GATE_Y, CAT_N, UPGRADES, BUILD_MS, has,
+  TYPES, AIRLINES, AIRLINE_BY, BASE_AIRLINES, CONTRACT_REQ, RUNWAYS, NODES, EDGES, GATES, GATE_Y, CAT_N, UPGRADES, BUILD_MS, has,
   type Airline, type Wake, type P, type Gate, type Runway,
 } from './data';
 
@@ -26,6 +26,10 @@ export interface Sched { f: Flight; at: number; eta0: number; reason: string; al
 export interface Msg { t: number; text: string; kind: 'info' | 'req' | 'warn' | 'bad' | 'good' }
 export interface Pop { x: number; y: number; text: string; t: number; good: boolean }
 export interface Obra { id: string; endAt: number }
+export interface Contract { icao: string; bonus: number; hist: boolean[]; warned: boolean; since: number; flights: number }
+export interface Offer { id: number; icao: string; bonus: number; expires: number }
+export type GoalKind = 'ops' | 'arrStreak' | 'depOnTime' | 'noGA' | 'wide' | 'airline' | 'fees';
+export interface Goal { id: number; kind: GoalKind; target: number; prog: number; reward: number; airline?: string; text: string }
 export interface Incident { reason: string; at: P; t: number; who: string[]; penalty: number }
 
 export interface Game {
@@ -38,13 +42,15 @@ export interface Game {
   queue: Sched[]; spawned: number;
   built: Record<string, boolean>; obras: Obra[]; rwyMode: Record<string, Mode>;
   incident: Incident | null; crashAt: P | null;
+  contracts: Contract[]; offers: Offer[]; nextOffer: number; offerSeq: number; seenOffer: number;
+  goals: Goal[]; goalSeq: number; goalsDone: number;
   msgs: Msg[]; pops: Pop[];
 }
 
 export const GS = 20;            // segundos de juego por segundo simulado
 export const START_MIN = 6 * 60; // 06:00
 export const MAX_STRIKES = 3;
-const TAXI_V = 25, PUSH_V = 7, LINE_V = 9, APP_V = 46;
+const TAXI_V = 25, PUSH_V = 7, LINE_V = 9, APP_V = 60;
 export const APPROACH_T = (RUNWAYS[0].touchdown - RUNWAYS[0].approachStart) / APP_V;
 export const MGMT_REASONS = ['Sin puertas libres', 'Demasiadas salidas en cola', 'Retraso en cadena'];
 
@@ -159,15 +165,19 @@ function pop(g: Game, x: number, y: number, text: string, good = true) { g.pops.
 function repAdd(g: Game, d: number) { g.rep = clamp(g.rep + d, 0, 100); }
 
 // ---------------------------------------------------------------- creación de vuelos
-function weighted(): Airline {
-  const tot = AIRLINES.reduce((s, a) => s + a.weight, 0);
+export const contractOf = (g: Game, icao: string) => g.contracts.find(c => c.icao === icao) || null;
+export const airlineActive = (g: Game, icao: string) => BASE_AIRLINES.includes(icao) || !!contractOf(g, icao);
+
+function weighted(g: Game): Airline {
+  const list = AIRLINES.filter(a => airlineActive(g, a.icao)).map(a => ({ a, w: a.weight * (contractOf(g, a.icao) ? 1.8 : 1) }));
+  const tot = list.reduce((s, x) => s + x.w, 0);
   let r = Math.random() * tot;
-  for (const a of AIRLINES) { r -= a.weight; if (r <= 0) return a; }
-  return AIRLINES[0];
+  for (const x of list) { r -= x.w; if (r <= 0) return x.a; }
+  return list[0].a;
 }
 
 function flight(g: Game): Flight {
-  const al = weighted();
+  const al = weighted(g);
   const wide = al.wide.length && (!al.narrow.length || Math.random() < 0.28);
   const type = pick(wide ? al.wide : al.narrow);
   const port = pick(wide ? al.long : al.short);
@@ -243,12 +253,14 @@ export function newGame(): Game {
     lastArr: -99, lastArrR: {}, lastDep: {},
     gateOcc: Object.fromEntries(GATES.map(x => [x.id, null])), queue: [], spawned: 0,
     built: {}, obras: [], rwyMode: { R1: 'MIX', R2: 'MIX' }, incident: null, crashAt: null,
+    contracts: [], offers: [], nextOffer: 90, offerSeq: 0, seenOffer: 0, goals: [], goalSeq: 0, goalsDone: 0,
     msgs: [], pops: [],
   };
   spawnParked(g, 'J42', 6);
   spawnParked(g, 'K52', 34);
   spawnParked(g, 'J46', 58);
   msg(g, 'Torre Barajas abierta · pista 14L en uso', 'info');
+  fillGoals(g);
   fillQueue(g);
   return g;
 }
@@ -289,7 +301,7 @@ function moveAlong(a: Ac, dt: number, vmax: number, acc = 10, dec = 26): boolean
 // ---------------------------------------------------------------- incidentes
 function goAround(g: Game, a: Ac, reason: string, penalty: number, strike: boolean) {
   a.st = 'GA'; a.cleared = false; a.spd = Math.max(a.spd, 52);
-  g.goArounds++; g.coins -= penalty;
+  g.goArounds++; g.coins -= penalty; goalEvent(g, 'ga', a, false, 0);
   repAdd(g, strike ? -3 : penalty >= 30 ? -1 : 0);
   if (penalty) pop(g, a.x, a.y, `-${penalty}`, false);
   msg(g, `${a.cs} · Motor y al aire (${reason})`, strike ? 'bad' : 'warn');
@@ -372,8 +384,9 @@ function stepAc(g: Game, a: Ac, dt: number) {
         a.serviceTotal = turnTime(g, a) + (gt.remote ? 15 : 0); a.service = a.serviceTotal;
         a.std = a.inBlock + a.serviceTotal * GS / 60 + 12;
         const ok = a.arrLate <= 15;
-        const fee = Math.round(tt.fee * (ok ? 1 : 0.7));
+        const fee = Math.round(tt.fee * (ok ? 1 : 0.7) * (1 + (contractOf(g, a.al)?.bonus || 0)));
         g.coins += fee; g.xp += 10; g.arrivals++; g.ops++;
+        contractResult(g, a, ok); goalEvent(g, 'arr', a, ok, fee);
         if (ok) g.onTime++; else g.late++;
         repAdd(g, ok ? 0.5 : -1);
         pop(g, a.x, a.y, `+${fee}`);
@@ -447,8 +460,9 @@ function finishDeparture(g: Game, a: Ac) {
   a.gone = true;
   const tt = TYPES[a.type], r = rwOf(a);
   const ok = (a.depLate ?? 0) <= 15;
-  const fee = Math.round(tt.fee * (ok ? 1.1 : 0.7));
+  const fee = Math.round(tt.fee * (ok ? 1.1 : 0.7) * (1 + (contractOf(g, a.al)?.bonus || 0)));
   g.coins += fee; g.xp += ok ? 14 : 8; g.departures++; g.ops++;
+  contractResult(g, a, ok); goalEvent(g, 'dep', a, ok, fee);
   if (ok) g.onTime++; else g.late++;
   repAdd(g, ok ? 0.5 : -1);
   pop(g, r.x1, r.y - 10, `+${fee}`);
@@ -661,6 +675,7 @@ export function update(g: Game, dt: number) {
   if (g.incident) return;
   g.t += dt;
   tickObras(g);
+  tickOffers(g);
   fillQueue(g);
   const h = g.queue[0];
   if (g.t >= h.at) {
@@ -779,6 +794,111 @@ export function command(g: Game, a: Ac, c: Cmd, arg?: string): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------- contratos de aerolíneas
+const OFFER_LIFE = 600;   // s de juego que dura una oferta
+function tickOffers(g: Game) {
+  const before = g.offers.length;
+  g.offers = g.offers.filter(o => o.expires > g.t);
+  if (g.offers.length < before) msg(g, 'Una oferta de aerolínea ha caducado', 'info');
+  if (g.t < g.nextOffer) return;
+  g.nextOffer = g.t + rnd(150, 260);
+  if (g.offers.length >= 3) return;
+  const cands = Object.keys(CONTRACT_REQ).filter(k => !airlineActive(g, k) && !g.offers.some(o => o.icao === k));
+  if (!cands.length) return;
+  // prioriza las que ya podrías aceptar (o casi)
+  const near = cands.filter(k => CONTRACT_REQ[k].level <= g.level + 1);
+  const icao = pick(near.length ? near : cands), r = CONTRACT_REQ[icao];
+  const bonus = Math.round(rnd(r.bonus[0], r.bonus[1]) * 100) / 100;
+  g.offers.push({ id: ++g.offerSeq, icao, bonus, expires: g.t + OFFER_LIFE });
+  msg(g, `Nueva oferta: ${AIRLINE_BY[icao].name} quiere operar en Barajas`, 'good');
+}
+
+export function offerBlock(g: Game, icao: string): string | null {
+  const r = CONTRACT_REQ[icao];
+  if (g.level < r.level) return `Nivel ${r.level}`;
+  if (g.rep < r.rep) return `Reputación ${r.rep}`;
+  return null;
+}
+
+export function acceptOffer(g: Game, id: number): string | null {
+  const o = g.offers.find(x => x.id === id); if (!o) return 'La oferta ya no existe';
+  const why = offerBlock(g, o.icao); if (why) return `Requiere ${why}`;
+  g.offers = g.offers.filter(x => x !== o);
+  g.contracts.push({ icao: o.icao, bonus: o.bonus, hist: [], warned: false, since: g.t, flights: 0 });
+  msg(g, `Contrato firmado con ${AIRLINE_BY[o.icao].name} (+${Math.round(o.bonus * 100)} % por vuelo)`, 'good');
+  return null;
+}
+
+export function rejectOffer(g: Game, id: number) { g.offers = g.offers.filter(x => x.id !== id); }
+
+export function cancelContract(g: Game, icao: string) {
+  if (!contractOf(g, icao)) return;
+  g.contracts = g.contracts.filter(c => c.icao !== icao); repAdd(g, -2);
+  msg(g, `Contrato cancelado con ${AIRLINE_BY[icao].name}`, 'warn');
+}
+
+export const contractPunct = (c: Contract) => c.hist.length ? c.hist.filter(Boolean).length / c.hist.length : 1;
+
+function contractResult(g: Game, a: Ac, ok: boolean) {
+  const c = contractOf(g, a.al); if (!c) return;
+  c.flights++; c.hist.push(ok); if (c.hist.length > 10) c.hist.shift();
+  if (c.hist.length < 6) return;
+  const p = contractPunct(c), name = AIRLINE_BY[c.icao].name;
+  if (p < 0.7) {
+    g.contracts = g.contracts.filter(x => x !== c); repAdd(g, -5);
+    msg(g, `${name} rompe el contrato: puntualidad del ${Math.round(p * 100)} %`, 'bad');
+  } else if (p < 0.8 && !c.warned) {
+    c.warned = true; msg(g, `${name} se queja de los retrasos (${Math.round(p * 100)} % puntual)`, 'warn');
+  } else if (p >= 0.9) c.warned = false;
+}
+
+// ---------------------------------------------------------------- objetivos
+const GOAL_KINDS: GoalKind[] = ['ops', 'arrStreak', 'depOnTime', 'noGA', 'wide', 'airline', 'fees'];
+function newGoal(g: Game): Goal {
+  const used = new Set(g.goals.map(x => x.kind));
+  const kind = pick(GOAL_KINDS.filter(k => !used.has(k)));
+  const L = g.level, k = 1 + L * 0.15;
+  const goal: Goal = { id: ++g.goalSeq, kind, target: 0, prog: 0, reward: 0, text: '' };
+  switch (kind) {
+    case 'ops': goal.target = 25 + L * 3; goal.reward = 500; goal.text = `Completa ${goal.target} operaciones`; break;
+    case 'arrStreak': goal.target = 8 + Math.floor(L / 2); goal.reward = 650; goal.text = `${goal.target} llegadas seguidas en hora`; break;
+    case 'depOnTime': goal.target = 12 + L; goal.reward = 550; goal.text = `${goal.target} salidas en hora`; break;
+    case 'noGA': goal.target = 20 + L * 2; goal.reward = 700; goal.text = `${goal.target} operaciones seguidas sin motor y al aire`; break;
+    case 'wide': goal.target = 5 + Math.floor(L / 3); goal.reward = 600; goal.text = `Atiende ${goal.target} aviones de fuselaje ancho`; break;
+    case 'airline': {
+      const act = AIRLINES.filter(x => airlineActive(g, x.icao));
+      goal.airline = pick(act).icao; goal.target = 6 + Math.floor(L / 3); goal.reward = 450;
+      goal.text = `${goal.target} vuelos de ${AIRLINE_BY[goal.airline].name}`; break;
+    }
+    case 'fees': goal.target = 3000 + L * 400; goal.reward = 400; goal.text = `Cobra ${goal.target.toLocaleString('es-ES')} monedas en tasas`; break;
+  }
+  goal.reward = Math.round(goal.reward * k / 10) * 10;
+  return goal;
+}
+function fillGoals(g: Game) { while (g.goals.length < 3) g.goals.push(newGoal(g)); }
+
+function goalEvent(g: Game, ev: 'arr' | 'dep' | 'ga', a: Ac, ok: boolean, fee: number) {
+  for (const q of g.goals) {
+    switch (q.kind) {
+      case 'ops': if (ev !== 'ga') q.prog++; break;
+      case 'arrStreak': if (ev === 'arr') q.prog = ok ? q.prog + 1 : 0; break;
+      case 'depOnTime': if (ev === 'dep' && ok) q.prog++; break;
+      case 'noGA': q.prog = ev === 'ga' ? 0 : q.prog + 1; break;
+      case 'wide': if (ev === 'arr' && TYPES[a.type].cat !== 'C') q.prog++; break;
+      case 'airline': if (ev !== 'ga' && a.al === q.airline) q.prog++; break;
+      case 'fees': q.prog += fee; break;
+    }
+  }
+  const done = g.goals.filter(q => q.prog >= q.target);
+  if (!done.length) return;
+  for (const q of done) {
+    g.coins += q.reward; repAdd(g, 1); g.goalsDone++;
+    msg(g, `Objetivo cumplido: ${q.text} (+${q.reward.toLocaleString('es-ES')})`, 'good');
+  }
+  g.goals = g.goals.filter(q => q.prog < q.target);
+  fillGoals(g);
+}
+
 // ---------------------------------------------------------------- guardado
 export function serialize(g: Game) { return JSON.stringify(g); }
 export function restore(s: string): Game | null {
@@ -795,6 +915,10 @@ export function restore(s: string): Game | null {
       g.xp = 0;
       delete g.over; delete g.overReason; delete g.nextArr;
     }
+    // campos añadidos con contratos y objetivos
+    g.contracts ||= []; g.offers ||= []; g.nextOffer ??= g.t + 60; g.offerSeq ??= 0; g.seenOffer ??= 0;
+    g.goals ||= []; g.goalSeq ??= 0; g.goalsDone ??= 0;
+    fillGoals(g);
     return g;
   } catch { return null; }
 }

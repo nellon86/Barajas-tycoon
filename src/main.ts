@@ -1,9 +1,12 @@
 // Interfaz táctil: HUD, mapa, fichas de vuelo, barra de órdenes y pantallas
-import { AIRLINE_BY, TYPES, GATE_Y, UPGRADES, RUNWAYS } from './data';
+import { AIRLINE_BY, AIRLINES, TYPES, GATE_Y, UPGRADES, RUNWAYS, BASE_AIRLINES, CONTRACT_REQ } from './data';
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import {
   type Game, type Ac, type Cmd, newGame, update, command, available, suggested, gateOptions, needsAction, freq,
   lateness, clock, fmtClock, xpNeed, wakeWait, serialize, restore, MAX_STRIKES, schedLate, clockAt, APPROACH_T, MGMT_REASONS, runwayBusy,
   rwOf, buy, usePass, setMode, upgradeState, activeRunways, modeOf, tickObras, type Mode,
+  acceptOffer, rejectOffer, cancelContract, contractPunct, offerBlock,
 } from './sim';
 import { type View, render, fitView, hitTest, gateHit, toWorld, worldOf } from './render';
 
@@ -14,6 +17,18 @@ const store = {
   set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
   del(k: string) { try { localStorage.removeItem(k); } catch { /* */ } },
 };
+
+// registro de errores (para diagnosticar cierres o fallos en el móvil)
+const ERR = 'lemd.errors.v1';
+function logError(text: string) {
+  try {
+    const list = JSON.parse(store.get(ERR) || '[]');
+    list.push({ t: new Date().toLocaleString('es-ES'), text: String(text).slice(0, 300) });
+    store.set(ERR, JSON.stringify(list.slice(-20)));
+  } catch { /* */ }
+}
+window.addEventListener('error', e => logError(`${e.message} @ ${e.filename?.split('/').pop()}:${e.lineno}`));
+window.addEventListener('unhandledrejection', e => logError(`Promesa: ${(e as PromiseRejectionEvent).reason}`));
 
 let g: Game = newGame();
 let running = false, paused = false, speed = 1;
@@ -245,7 +260,7 @@ let hudCache = '';
 function updateHud() {
   const need = xpNeed(g.level);
   const ob = g.obras.length ? Math.max(0, Math.ceil((Math.min(...g.obras.map(o => o.endAt)) - Date.now()) / 1000)) : -1;
-  const s = `${fmtClock(clock(g))}|${g.ops}|${g.coins}|${g.level}|${g.xp}|${g.strikes}|${speed}|${Math.round(g.rep)}|${ob}`;
+  const s = `${fmtClock(clock(g))}|${g.ops}|${g.coins}|${g.level}|${g.xp}|${g.strikes}|${speed}|${Math.round(g.rep)}|${ob}|${g.offerSeq - g.seenOffer}`;
   if (s === hudCache) return; hudCache = s;
   $('#clock').textContent = fmtClock(clock(g));
   $('#ops').textContent = String(g.ops);
@@ -255,6 +270,8 @@ function updateHud() {
   $('#strikes').innerHTML = Array.from({ length: MAX_STRIKES }, (_, i) => `<i class="${i < g.strikes ? 'on' : ''}"></i>`).join('');
   $('#bSpeed').textContent = `x${speed}`;
   $('#rep').textContent = String(Math.round(g.rep));
+  $('#apDot').hidden = g.offerSeq <= g.seenOffer;
+  $('#offDot').hidden = g.offerSeq <= g.seenOffer;
   const chip = $('#obraChip');
   chip.hidden = ob < 0; if (ob >= 0) chip.textContent = `${Math.floor(ob / 60)}:${String(ob % 60).padStart(2, '0')}`;
 }
@@ -263,7 +280,31 @@ $('#bPause').addEventListener('click', () => setPaused(true));
 $('#resume').addEventListener('click', () => setPaused(false));
 $('#toMenu').addEventListener('click', () => { save(); setPaused(false); running = false; showStart(); });
 
-function setPaused(p: boolean) { paused = p; $('#pause').hidden = !p; if (p) save(); }
+function setPaused(p: boolean) {
+  paused = p; $('#pause').hidden = !p;
+  if (p) { save(); renderErrors(); }
+}
+function renderErrors() {
+  let list: { t: string; text: string }[] = [];
+  try { list = JSON.parse(store.get(ERR) || '[]'); } catch { /* */ }
+  $('#errBox').hidden = !list.length;
+  $('#errList').innerHTML = list.slice().reverse().map(e => `<li>${esc(e.t)} · ${esc(e.text)}</li>`).join('');
+}
+$('#errClear').addEventListener('click', () => { store.del(ERR); renderErrors(); });
+
+// app Android: el gesto atrás pausa en vez de cerrar; "Salir del juego" guarda y cierra
+const NATIVE = Capacitor.isNativePlatform();
+$('#exitGame').hidden = !NATIVE;
+$('#exitGame').addEventListener('click', () => { save(); App.exitApp().catch(() => {}); });
+if (NATIVE) {
+  App.addListener('backButton', () => {
+    if (!$('#over').hidden) return;
+    if (airportOpen) { closeAirport(); return; }
+    if (picking != null) { closeSheet(); return; }
+    if (running && !paused) setPaused(true);
+  }).catch(e => logError(`backButton: ${e}`));
+  App.addListener('pause', () => { save(); if (running && !airportOpen) setPaused(true); }).catch(() => {});
+}
 
 // ------------------------------------------------------------------ pantallas
 let newArmed = 0;
@@ -345,6 +386,35 @@ function renderAirport() {
       else foot = g.coins >= u.cost ? `<button class="btn sm pri" data-buy="${u.id}">Construir · ${fmtN(u.cost)}</button>` : `<span class="lk">${fmtN(u.cost)} · faltan ${fmtN(u.cost - g.coins)}</span>`;
       return `<article class="up ${st.st}"><header><b>${esc(u.name)}</b><small>${u.kind === 'obra' ? 'Obra' : 'Mejora'} · ${fmtN(u.cost)}</small></header><p>${esc(u.desc)}</p><footer>${foot}</footer></article>`;
     }).join('') + `<article class="up locked t2"><header><b>Expansión T1 · T2 · T3</b><small>Próximamente</small></header><p>Cuando la T4 esté al máximo podrás comprar la zona de la T2 y construir sus pistas 18/36.</p><footer><span class="lk">Completa todas las ampliaciones de la T4</span></footer></article>`;
+  } else if (tab === 'al') {
+    g.seenOffer = g.offerSeq;
+    const bdg = (icao: string) => { const a = AIRLINE_BY[icao]; return `<span class="alb" style="background:${a.c1};color:${a.c2}">${icao}</span>`; };
+    const left = (exp: number) => Math.max(1, Math.round((exp - g.t) / 60));
+    const offers = g.offers.map(o => {
+      const a = AIRLINE_BY[o.icao], r = CONTRACT_REQ[o.icao], why = offerBlock(g, o.icao);
+      const fleet = [...a.narrow, ...a.wide].join(', ');
+      return `<article class="up ${why ? 'locked' : 'ok'}"><header><b class="al">${bdg(o.icao)}${esc(a.name)}</b><small>Caduca en ~${left(o.expires)} min</small></header>
+<p>Quiere operar en Barajas con ${esc(fleet)}. Paga <b>+${Math.round(o.bonus * 100)} %</b> por vuelo. Si su puntualidad baja del 70 % en sus últimos 10 vuelos, rompe el contrato.</p>
+<footer>${why ? `<span class="lk">Requiere ${why}</span>` : `<button class="btn sm pri" data-accept="${o.id}">Firmar contrato</button>`}<button class="btn sm" data-reject="${o.id}">Rechazar</button></footer></article>`;
+    }).join('');
+    const contracts = g.contracts.map(c => {
+      const a = AIRLINE_BY[c.icao], p = Math.round(contractPunct(c) * 100);
+      const state = c.hist.length < 6 ? 'Evaluando' : p >= 80 ? 'Contenta' : 'Molesta';
+      return `<article class="up ${p < 80 && c.hist.length >= 6 ? 'obra' : 'built'}"><header><b class="al">${bdg(c.icao)}${esc(a.name)}</b><small>+${Math.round(c.bonus * 100)} % · ${c.flights} vuelos</small></header>
+<p>Puntualidad en sus últimos ${c.hist.length || 0} vuelos: <b>${c.hist.length ? p + ' %' : '—'}</b> · ${state}.</p>
+<footer><span class="lk">Mínimo exigido: 70 %</span><button class="btn sm" data-cancel="${c.icao}">Cancelar</button></footer></article>`;
+    }).join('');
+    const base = BASE_AIRLINES.map(i => `<span>${bdg(i)}${esc(AIRLINE_BY[i].name)}</span>`).join('');
+    const pending = AIRLINES.filter(x => !BASE_AIRLINES.includes(x.icao) && !g.contracts.some(c => c.icao === x.icao)).length;
+    body.innerHTML = `<h3 class="sec">Ofertas</h3>${offers || '<p class="note">No hay ofertas ahora mismo. Llegan cada pocos minutos mientras juegas; una buena reputación atrae a las grandes.</p>'}
+<h3 class="sec">Contratos</h3>${contracts || '<p class="note">Aún no tienes contratos.</p>'}
+<h3 class="sec">Aerolíneas de casa</h3><div class="chips">${base}</div><p class="note">${pending} aerolíneas más pueden llegar con contrato.</p>`;
+  } else if (tab === 'goal') {
+    const fmtP = (q: { kind: string; prog: number; target: number }) => q.kind === 'fees' ? `${fmtN(q.prog)} / ${fmtN(q.target)}` : `${q.prog} / ${q.target}`;
+    body.innerHTML = g.goals.map(q => `<article class="up ok"><header><b>${esc(q.text)}</b><small>${fmtP(q)}</small></header>
+<i class="gbar"><i style="width:${Math.min(100, q.prog / q.target * 100)}%"></i></i>
+<footer><span class="rw">+${fmtN(q.reward)} monedas</span><span class="lk">${q.kind === 'arrStreak' || q.kind === 'noGA' ? 'Se reinicia si fallas' : ''}</span></footer></article>`).join('')
+      + `<p class="note">Objetivos cumplidos: ${g.goalsDone}. Al cumplir uno, entra otro nuevo y ganas +1 de reputación.</p>`;
   } else if (tab === 'rwy') {
     const act = activeRunways(g);
     body.innerHTML = act.length < 2
@@ -364,6 +434,18 @@ function renderAirport() {
 }
 $('#apBody').addEventListener('click', e => {
   const t = e.target as HTMLElement;
+  const acc = t.closest('[data-accept]') as HTMLElement | null, rej = t.closest('[data-reject]') as HTMLElement | null, can = t.closest('[data-cancel]') as HTMLElement | null;
+  if (acc || rej || can) {
+    let er: string | null = null;
+    if (acc) er = acceptOffer(g, Number(acc.dataset.accept));
+    else if (rej) rejectOffer(g, Number(rej.dataset.reject));
+    else if (can) {
+      if (can.dataset.armed !== '1') { can.dataset.armed = '1'; can.textContent = '¿Seguro?'; return; }
+      cancelContract(g, can.dataset.cancel!);
+    }
+    if (er) toast(er, 'bad');
+    renderAirport(); updateHud(); save(); return;
+  }
   const b = t.closest('[data-buy]') as HTMLElement | null, p = t.closest('[data-pass]') as HTMLElement | null, m = t.closest('[data-mode]') as HTMLElement | null;
   let err: string | null = null;
   if (b) err = buy(g, b.dataset.buy!);
