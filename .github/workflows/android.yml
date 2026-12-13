@@ -1,0 +1,88 @@
+name: APK Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+      VERSION_NAME: 0.2.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Dependencias
+        run: npm ci
+
+      - name: Comprobar y compilar el juego
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Proyecto Android
+        run: |
+          npx cap add android
+          node scripts/patch-android.mjs
+          npx cap sync android
+
+      - name: Llave de firma (si existe el secreto)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Firmando con la llave propia"
+          else
+            echo "::warning::Sin secreto ANDROID_KEYSTORE_B64: el APK se firma con una llave temporal y no se podrá actualizar encima de otra versión"
+          fi
+
+      - name: Compilar APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'barajas-tycoon' }}
+          KEY_ALIAS: barajas
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Renombrar
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/BarajasTycoon-${VERSION_NAME}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BarajasTycoon-${{ env.VERSION_NAME }}
+          path: out/*.apk
+
+      - name: Publicar versión
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: Barajas Tycoon ${{ env.VERSION_NAME }}
+          body: |
+            APK de Torre Barajas compilado desde ${{ github.sha }}.
+            Descárgalo desde el móvil e instálalo (permite instalar apps de origen desconocido para tu navegador).
+          files: out/*.apk
+          make_latest: true
